@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { CowDisk, DirectBlocks, HttpBase, SUBMIT_DEFER, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
-import { restoreSnapshotMemory, snapshotDiskMismatch } from "../js/core/snapshot.ts";
+import { decodeSnapshot, encodeSnapshot, loadSnapshotMemory, openSnapshot, restoreSnapshotMemory, snapshotDiskMismatch } from "../js/core/snapshot.ts";
 import { decodeKwsparse, encodeKwsparse, isZeroBlock, readKwsparse } from "../js/core/kwsparse.ts";
 import { IRQ_SYNC, Kernel } from "../js/core/kernel.ts";
 import { isZeroBytes } from "../js/core/zero-scan.ts";
@@ -619,6 +619,20 @@ test("snapshots: a CowDisk without a store can be in one only while unwritten, o
 	assert.throws(() => d.snapshotState(), /keeps its writes in memory only/);
 	assert.throws(() => d.snapshotSeal(), /keeps its writes in memory only/);
 	assert.throws(() => new CowDisk(new ZeroBase(8 * B)).snapshotState(), /no identity/);
+});
+
+test("snapshots: loading the encoded memory gives what decoding it does, over a kernel's data too", () => {
+	const memory = new Uint8Array(6 * 65536);
+	memory.fill(5, 65536, 65536 + 9);
+	memory.fill(6, 4 * 65536 - 1, 4 * 65536 + 1);
+	const bytes = encodeSnapshot({ version: 1, fingerprint: "test", memory64: false, memory,
+		monotonicMs: 0, consoleSize: 0, input: new Uint8Array(), disks: [], devices: {} });
+	const fresh = () => new Uint8Array(memory.length).fill(9, 0, 3 * 65536 + 5); // `_end` is inside the fourth chunk
+	const a = fresh(), b = fresh();
+	loadSnapshotMemory(a, openSnapshot(bytes), 3 * 65536 + 5);
+	loadSnapshotMemory(b, decodeSnapshot(bytes), 3 * 65536 + 5);
+	assert.deepEqual(a, memory);
+	assert.deepEqual(b, memory);
 });
 
 test("snapshots: snapshotDiskMismatch names the disk that is missing, extra, another one, or written since", () => {

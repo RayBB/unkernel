@@ -36,7 +36,7 @@ import type { VaHost } from "./va.ts";
 import type { GpuRenderer } from "./gl-gpu.ts";
 import { CameraBridge, FrameClient, RemoteEvdev, SoundBridge, SoundInBridge } from "./worker-devices.ts";
 import { SharedOwner, newSharedControl, sharedMemoryAvailable, type KernelTransport } from "./worker-shared.ts";
-import type { CreateKernelOptions, InstanceStats, KernelHandle, Platform, BootProgress, VsockOption } from "./instance.ts";
+import type { CreateKernelOptions, InstanceStats, KernelHandle, Platform, PreparedOptions, BootProgress, VsockOption } from "./instance.ts";
 import type { ExitResult } from "./kernel.ts";
 import type { ProfileReport } from "./profile.ts";
 import { moduleIsMemory64 } from "./kernel.ts";
@@ -97,10 +97,17 @@ function toWorkerDisks(specs: DiskSpec[], platform: Platform): [DiskSpec[], Arra
  * where a structured clone took about 340 ms; Node 24, 2026-11-15), unless
  * `transfer`, which hands over the caller's buffer (it is detached then).
  * A shared memory (newSnapshotMemory) is posted as it is, never copied or
- * detached.
+ * detached. The same goes for the bytes of a snapshot restored encoded.
  */
 function toWorkerRestore(s: KernelSnapshot | undefined, transfer: boolean): [KernelSnapshot | undefined, ArrayBuffer[]] {
 	if (!s) return [undefined, []];
+	if (s.packed) {
+		const { bytes, start, end, memoryBytes } = s.packed;
+		if (!(bytes.buffer instanceof ArrayBuffer)) return [s, []];
+		if (transfer && bytes.byteLength === bytes.buffer.byteLength) return [s, [bytes.buffer]];
+		const copy = bytes.slice(start, end);
+		return [{ ...s, packed: { memoryBytes, bytes: copy, start: 0, end: copy.length } }, [copy.buffer]];
+	}
 	const m = s.memory;
 	if (!(m.buffer instanceof ArrayBuffer)) return [sentSnapshot(s), []];
 	const whole = m.byteOffset === 0 && m.byteLength === m.buffer.byteLength;
@@ -1240,7 +1247,7 @@ export class WorkerKernel implements KernelHandle {
  * on 2026-11-14 (.agents/js.md, Worker mode), compiling here started the
  * kernel about 20 ms sooner on Node.
  */
-export async function createKernelInWorker(platform: Platform, opts: CreateKernelOptions & { compileInWorker?: boolean; shared?: boolean; transferRestore?: boolean }, progress: (p: BootProgress) => void, gpu?: GpuRenderer, mounts: ReturnType<typeof parseMounts> = [], cameraStore?: CameraFrameStore): Promise<WorkerKernel> {
+export async function createKernelInWorker(platform: Platform, opts: PreparedOptions & { compileInWorker?: boolean; shared?: boolean; transferRestore?: boolean }, progress: (p: BootProgress) => void, gpu?: GpuRenderer, mounts: ReturnType<typeof parseMounts> = [], cameraStore?: CameraFrameStore): Promise<WorkerKernel> {
 	const { signal } = opts;
 	const src = opts.kernel ?? platform.defaultKernel();
 	const compileHere = !opts.compileInWorker && !(src instanceof WebAssembly.Module);

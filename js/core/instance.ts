@@ -31,7 +31,7 @@ import type { TailscaleClient, TailscaleEvent } from "./tailscale/client.ts";
 import { buildNet, isNetSpec, startTailscale, type DeviceRegistry, type DiskSpec, type NetSpec, type SkippedDisk } from "./devices.ts";
 import { openDisks, type DistroInfo, type DistroSource } from "./distro.ts";
 import { ConsoleOutput } from "./output.ts";
-import { snapshotCpuMismatch, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
+import { openSnapshot, snapshotCpuMismatch, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
 import type { WorkerEndpoint } from "./worker-protocol.ts";
 import type { KernelTransport } from "./worker-shared.ts";
 
@@ -53,7 +53,10 @@ export type BootProgress =
 
 export interface CreateKernelOptions {
 	/**
-	 * Resume a snapshot (KernelInstance.snapshot()) instead of booting: the
+	 * Resume a snapshot (KernelInstance.snapshot(), or the bytes of
+	 * encodeSnapshot(), which takes less memory: they are read straight into
+	 * the machine, so do not write to them until createKernel() has settled;
+	 * a worker reads bytes on a SharedArrayBuffer in place) instead of booting: the
 	 * same kernel build; initrd, cmdline and memoryMiB are ignored. In
 	 * worker mode the memory is copied to the worker (see
 	 * WorkerOption.transferRestore). `disks` must be the snapshot's disks,
@@ -73,7 +76,7 @@ export interface CreateKernelOptions {
 	 * mounted as at boot. `cpus` defaults to the snapshot's CPU count, and
 	 * another count rejects (every task resumes on the CPU it ran on).
 	 */
-	restore?: KernelSnapshot;
+	restore?: KernelSnapshot | Uint8Array;
 	/**
 	 * The kernel: a URL (a path or file: URL on Node), bytes, a Response or
 	 * a compiled WebAssembly.Module. Default: the bundled kernel
@@ -470,7 +473,8 @@ export interface WorkerOption {
 	 * worker instead of copying it (about 150 ms per 512 MiB), for a
 	 * snapshot that is used once; its `memory` is detached then (one of
 	 * 2 GiB or more is shared with the worker instead, and the caller's view
-	 * of it is replaced by an empty one). Default false.
+	 * of it is replaced by an empty one). Encoded bytes are handed over the
+	 * same way if they are a whole ArrayBuffer. Default false.
 	 */
 	transferRestore?: boolean;
 }
@@ -1221,6 +1225,9 @@ export class KernelInstance implements KernelHandle {
 	}
 }
 
+/** Options whose encoded `restore` prepareKernelBoot() has opened. */
+export type PreparedOptions<T extends CreateKernelOptions = CreateKernelOptions> = Omit<T, "restore"> & { restore?: KernelSnapshot };
+
 interface BootContext {
 	vopt: boolean | VsockOption;
 	raw: VsockOption["raw"];
@@ -1231,13 +1238,15 @@ interface BootContext {
 }
 
 /** Normalize boot options and check the snapshot before preparing any devices. */
-export function prepareKernelBoot<T extends CreateKernelOptions>(opts: T): BootContext & { options: T } {
+export function prepareKernelBoot<T extends CreateKernelOptions>(options: T): BootContext & { options: PreparedOptions<T> } {
+	const { restore } = options;
+	let opts: PreparedOptions<T> = { ...options, restore: restore instanceof Uint8Array ? openSnapshot(restore) : restore };
 	if (typeof WebAssembly !== "object" || typeof WebAssembly.Suspending !== "function" || typeof WebAssembly.promising !== "function")
 		throw new BootError("support", "This engine has no JSPI (WebAssembly.Suspending / WebAssembly.promising), which the kernel needs");
 	swapArgs(opts); // zram and zswap together reject before anything is built
 	const restoring = opts.restore;
 	// transferRestore hands a snapshot's memory to one restore: detached, or left empty when shared.
-	if (restoring && !restoring.memory.byteLength && !restoring.memory.buffer.byteLength)
+	if (restoring && !restoring.packed && !restoring.memory.byteLength && !restoring.memory.buffer.byteLength)
 		throw new BootError("boot", "snapshot: its memory is empty (transferRestore gave it to an earlier restore)");
 	if (restoring) {
 		// A snapshot of an SMP machine boots the SMP kernel with its CPUs, unless told otherwise.
@@ -1278,7 +1287,7 @@ interface InlineGraphics {
 
 /** Boot on this thread. Only the inline SDK entry supplies renderer hosts. */
 export async function bootLocalKernel(
-	platform: Platform, opts: CreateKernelOptions,
+	platform: Platform, opts: PreparedOptions,
 	{ vopt, raw, mounts, commands, progress, log }: BootContext, graphics?: InlineGraphics,
 ): Promise<KernelInstance> {
 	const { signal } = opts;

@@ -3395,6 +3395,34 @@ console.log(stdout.trim());
 		await assert.rejects(boot(t, { worker: true, vsock: false, restore: snap, transferRestore: true, log: () => {} }), /snapshot: its memory is empty/);
 	});
 
+	test("restore takes the encoded bytes, inline and in a worker (shared ones are read in place, transferRestore detaches a whole buffer)", async (t) => {
+		const vm = await boot(t, { vsock: false, memoryMiB: 512, log: () => {} });
+		const a = screen(vm);
+		await a.waitFor(PROMPT);
+		vm.write("X=packed; echo saved-$X\n");
+		await a.waitFor(/saved-packed/);
+		const saved = sdk.encodeSnapshot(await vm.snapshot({ stop: true }));
+		const shared = new Uint8Array(new SharedArrayBuffer(saved.length));
+		shared.set(saved);
+		const pool = Buffer.concat([Buffer.alloc(24), saved]), pooled = pool.subarray(24);
+		const resume = async (options: BootOptions) => {
+			const vm2 = await boot(t, { vsock: false, log: () => {}, ...options });
+			const b = screen(vm2);
+			vm2.write("echo back-$X\n");
+			await b.waitFor(/back-packed/);
+			await vm2.stop({ reason: "test" });
+		};
+		await resume({ restore: saved });
+		await resume({ restore: shared, worker: true } as BootOptions);
+		await resume({ restore: saved, worker: true } as BootOptions);
+		await resume({ restore: pooled, worker: true, transferRestore: true } as BootOptions);
+		assert.equal(pooled.length, saved.length, "a view of a larger buffer is copied");
+		assert.ok(pooled.equals(saved) && Buffer.from(shared).equals(saved), "the caller's bytes are as they were");
+		await assert.rejects(boot(t, { vsock: false, restore: saved.subarray(0, -1), log: () => {} }), /snapshot: its memory is cut short/);
+		await resume({ restore: saved, worker: true, transferRestore: true } as BootOptions);
+		assert.equal(saved.length, 0, "transferRestore handed the buffer over");
+	});
+
 	// The restored kernel has its own copy (docs/1.sdk/14.snapshots.md): one the caller dropped must not stay held.
 	test("a snapshot restored inline or in a worker is left to the garbage collector once createKernel() resolved", async (t) => {
 		setFlagsFromString("--expose-gc");
