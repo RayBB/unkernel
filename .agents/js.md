@@ -708,7 +708,11 @@ parts that are easy to get wrong.
   `--restore`, the page); a shared memory (2 GiB or more) is posted as it
   is, and with `transferRestore` the caller's view is replaced by an empty
   one; a second restore of such a snapshot is refused (`snapshot: its
-  memory is empty`). The worker drops its reference once the kernel's
+  memory is empty`). `restore` given as encoded bytes stays packed
+  (`openSnapshot()`, `KernelSnapshot.packed`): the kernel's thread copies the
+  chunks straight into its memory (`loadSnapshotMemory()`), and a worker
+  gets bytes on a SharedArrayBuffer as they are, others copied or, with
+  `transferRestore`, handed over. The worker drops its reference once the kernel's
   memory holds the snapshot, so a restored tab keeps one copy, not two
   (once the worker's engine collects). Neither `bootLocalKernel()` (its
   closures keep its scope) nor `Kernel` (KernelConfig.restore) keeps the

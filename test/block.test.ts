@@ -17,7 +17,7 @@ import { Worker } from "node:worker_threads";
 import { gzipSync } from "node:zlib";
 import { BaseDisk, CowDisk, DirectBlocks, HttpBase, HttpPartsBase, SUBMIT_DEFER, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
 import { webDevices } from "../js/web/devices.ts";
-import { decodeSnapshot, encodeSnapshot, restoreSnapshotMemory, snapshotDiskMismatch } from "../js/core/snapshot.ts";
+import { decodeSnapshot, encodeSnapshot, loadSnapshotMemory, openSnapshot, restoreSnapshotMemory, snapshotDiskMismatch } from "../js/core/snapshot.ts";
 import { decodeKwsparse, encodeKwsparse, isZeroBlock, readKwsparse } from "../js/core/kwsparse.ts";
 import { createKernel } from "../js/node.ts";
 import { IRQ_SYNC, Kernel } from "../js/core/kernel.ts";
@@ -988,6 +988,20 @@ test("snapshots: decodeSnapshot refuses an overlay whose records do not match it
 	new DataView(bad.buffer).setUint32(at, 2, true);
 	assert.throws(() => decodeSnapshot(bad), /truncated snapshot disk overlay/);
 	assert.deepEqual(decodeSnapshot(bytes).disks[0]!.overlay!.get(0), fill(3));
+});
+
+test("snapshots: loading the encoded memory gives what decoding it does, over a kernel's data too", () => {
+	const memory = new Uint8Array(6 * 65536);
+	memory.fill(5, 65536, 65536 + 9);
+	memory.fill(6, 4 * 65536 - 1, 4 * 65536 + 1);
+	const bytes = encodeSnapshot({ version: 1, fingerprint: "test", memory64: false, memory,
+		monotonicMs: 0, consoleSize: 0, input: new Uint8Array(), disks: [], devices: {} });
+	const fresh = () => new Uint8Array(memory.length).fill(9, 0, 3 * 65536 + 5); // `_end` is inside the fourth chunk
+	const a = fresh(), b = fresh();
+	loadSnapshotMemory(a, openSnapshot(bytes), 3 * 65536 + 5);
+	loadSnapshotMemory(b, decodeSnapshot(bytes), 3 * 65536 + 5);
+	assert.deepEqual(a, memory);
+	assert.deepEqual(b, memory);
 });
 
 test("snapshots: a fork overlay read from a Node Buffer decodes, and a fork write never reaches the shared Buffer", async () => {

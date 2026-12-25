@@ -499,7 +499,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		// The kernel's memory holds the snapshot now: the copy goes, so a restored tab does not keep
 		// the machine's memory twice. Not after a failed boot (the owner ends this worker then): a boot
 		// aborted while the kernel instantiated still loads the snapshot (Kernel.boot()).
-		if (restore) restore.memory = new Uint8Array(0);
+		if (restore) { restore.memory = new Uint8Array(0); restore.packed = undefined; }
 		instance = vm;
 		// The owner ends CPU 0's user code when it has written to the shared transport (worker-shared.ts, #ring()).
 		// Only on SMP (more than one CPU): a UP kernel takes no IPI bits, even on a shared memory.

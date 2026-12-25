@@ -117,6 +117,8 @@ export interface KernelSnapshot {
 	 * snapshots from before them).
 	 */
 	ttys?: TtySessionSnapshot[];
+	/** @internal A snapshot restored from its encoded bytes (openSnapshot): `memory` is empty. */
+	packed?: PackedMemory;
 }
 
 /**
@@ -532,38 +534,76 @@ export function encodeSnapshot(s: KernelSnapshot): Uint8Array {
 }
 
 export function decodeSnapshot(bytes: Uint8Array): KernelSnapshot {
+	const { packed, ...s } = openSnapshot(bytes);
+	const memory = newSnapshotMemory(packed!.memoryBytes);
+	usedChunks.set(memory, unpackMemory(memory, packed!));
+	return { ...s, memory };
+}
+
+/** A snapshot's memory as encodeSnapshot() writes it: its non-zero chunks, from `start` to `end` in `bytes`. */
+export interface PackedMemory {
+	memoryBytes: number;
+	bytes: Uint8Array;
+	start: number;
+	end: number;
+}
+
+/** The size of the machine's memory in a snapshot, unpacked or not. */
+export const snapshotMemoryBytes = (s: KernelSnapshot): number => s.packed ? s.packed.memoryBytes : s.memory.byteLength;
+
+/** Copy the packed chunks into `dst`, and return which chunks those are. */
+function unpackMemory(dst: Uint8Array, { bytes, start, end }: PackedMemory): Uint8Array {
 	const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	if (decoder.decode(bytes.subarray(0, MAGIC.length)) !== MAGIC) throw new Error("not an unkernel snapshot");
+	const used = new Uint8Array(Math.ceil(dst.byteLength / CHUNK));
+	for (let p = start; p < end; p += 4 + CHUNK) {
+		const c = dv.getUint32(p, true);
+		dst.set(bytes.subarray(p + 4, p + 4 + CHUNK), c * CHUNK);
+		used[c] = 1;
+	}
+	return used;
+}
+
+/** Put a snapshot's memory into a fresh instance's: restoreSnapshotMemory(), or straight from the encoded bytes. */
+export function loadSnapshotMemory(dst: Uint8Array, s: KernelSnapshot, dstUsedEnd = dst.byteLength): void {
+	if (!s.packed) return restoreSnapshotMemory(dst, s.memory, dstUsedEnd);
+	const used = unpackMemory(dst, s.packed);
+	for (let off = 0, c = 0; off < dstUsedEnd; off += CHUNK, c++) if (!used[c]) dst.fill(0, off, off + CHUNK);
+}
+
+/**
+ * Read an encoded snapshot but leave its memory packed, for a restore that
+ * copies it straight into the machine: decodeSnapshot() makes a copy of the
+ * used memory in between. The result refers to `bytes`.
+ */
+export function openSnapshot(bytes: Uint8Array): KernelSnapshot {
+	const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	bytes = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength); // a Node Buffer's slice() does not copy
+	// slice(): browsers do not decode text from shared memory.
+	if (decoder.decode(bytes.slice(0, MAGIC.length)) !== MAGIC) throw new Error("not an unkernel snapshot");
 	let p = MAGIC.length;
 	const hlen = dv.getUint32(p, true);
 	p += 4;
-	const h = JSON.parse(decoder.decode(bytes.subarray(p, p + hlen)));
+	const h = JSON.parse(decoder.decode(bytes.slice(p, p + hlen)));
 	p += hlen;
 	if (h.version !== 1 && h.version !== 2) throw new Error(`unsupported snapshot version ${h.version}`);
 	const input = bytes.slice(p, p + h.inputBytes);
 	p += h.inputBytes;
-	const memory = newSnapshotMemory(h.memoryBytes);
-	const used = new Uint8Array(Math.ceil(h.memoryBytes / CHUNK));
-	for (let i = 0; i < h.chunks; i++) {
-		const c = dv.getUint32(p, true);
-		memory.set(bytes.subarray(p + 4, p + 4 + CHUNK), c * CHUNK);
-		used[c] = 1;
-		p += 4 + CHUNK;
-	}
-	usedChunks.set(memory, used);
+	const start = p;
+	p += h.chunks * (4 + CHUNK);
+	if (p > bytes.length) throw new Error("snapshot: its memory is cut short");
 	let disks: DiskSnapshotState[] = Array.isArray(h.disks) ? h.disks : [];
 	if (h.version === 2) {
 		disks = (disks as Array<DiskSnapshotState & { overlayBytes?: number }>).map(({ overlayBytes, ...state }) => {
 			if (overlayBytes === undefined) return state;
 			if (!Number.isSafeInteger(overlayBytes) || overlayBytes <= 0 || overlayBytes > bytes.length - p)
 				throw new Error("snapshot: invalid disk overlay length");
-			const overlay = decodeOverlay(bytes.subarray(p, p + overlayBytes));
+			const overlay = decodeOverlay(bytes.slice(p, p + overlayBytes));
 			p += overlayBytes;
 			return { ...state, overlay };
 		});
 		if (p !== bytes.length || !disks.some((d) => d.overlay)) throw new Error("snapshot: invalid disk overlay data");
 	}
 	const ttys = Array.isArray(h.ttys) ? (h.ttys as TtySessionSnapshot[]).filter((t) => t && typeof t.id === "string") : [];
-	return { version: 1, fingerprint: h.fingerprint, cpus: Number.isInteger(h.cpus) && h.cpus > 1 ? h.cpus : 1, memory64: h.memory64, memory, freeBytes: h.freeBytes ?? 0, monotonicMs: h.monotonicMs, consoleSize: h.consoleSize, input,
+	return { version: 1, fingerprint: h.fingerprint, cpus: Number.isInteger(h.cpus) && h.cpus > 1 ? h.cpus : 1, memory64: h.memory64, memory: new Uint8Array(0), packed: { memoryBytes: h.memoryBytes, bytes, start, end: start + h.chunks * (4 + CHUNK) }, freeBytes: h.freeBytes ?? 0, monotonicMs: h.monotonicMs, consoleSize: h.consoleSize, input,
 		disks, devices: h.devices && typeof h.devices === "object" ? h.devices : {}, ...(ttys.length ? { ttys } : {}) };
 }
