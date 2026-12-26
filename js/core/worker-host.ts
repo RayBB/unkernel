@@ -101,6 +101,7 @@ function toWorkerDisks(specs: DiskSpec[], platform: Platform): [DiskSpec[], Arra
  */
 function toWorkerRestore(s: KernelSnapshot | undefined, transfer: boolean): [KernelSnapshot | undefined, ArrayBuffer[]] {
 	if (!s) return [undefined, []];
+	if (s.machine) return [{ ...s, memory: new Uint8Array(0) }, []];
 	const m = s.memory;
 	if (!(m.buffer instanceof ArrayBuffer)) return [sentSnapshot(s), []];
 	const whole = m.byteOffset === 0 && m.byteLength === m.buffer.byteLength;

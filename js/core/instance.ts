@@ -1237,7 +1237,7 @@ export function prepareKernelBoot<T extends CreateKernelOptions>(opts: T): BootC
 	swapArgs(opts); // zram and zswap together reject before anything is built
 	const restoring = opts.restore;
 	// transferRestore hands a snapshot's memory to one restore: detached, or left empty when shared.
-	if (restoring && !restoring.memory.byteLength && !restoring.memory.buffer.byteLength)
+	if (restoring && !restoring.machine && !restoring.memory.byteLength && !restoring.memory.buffer.byteLength)
 		throw new BootError("boot", "snapshot: its memory is empty (transferRestore gave it to an earlier restore)");
 	if (restoring) {
 		// A snapshot of an SMP machine boots the SMP kernel with its CPUs, unless told otherwise.

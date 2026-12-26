@@ -116,6 +116,14 @@ export interface KernelSnapshot {
 	 * snapshots from before them).
 	 */
 	ttys?: TtySessionSnapshot[];
+	/**
+	 * For a restore: the new machine's memory, which already holds the
+	 * snapshot's, so that nothing is copied (`memory` is not read then). It
+	 * must be a shared WebAssembly.Memory whose `maximum` is its `initial`
+	 * size, and is the machine's from then on: it serves one restore. Only
+	 * for a kernel with shared memory (SMP).
+	 */
+	machine?: WebAssembly.Memory;
 }
 
 /**
@@ -319,6 +327,9 @@ function usedOf(mem: Uint8Array): Uint8Array | undefined {
 	const used = usedChunks.get(mem);
 	return used && used.length === Math.ceil(mem.byteLength / CHUNK) ? used : undefined;
 }
+
+/** The size of the machine's memory in a snapshot. */
+export const snapshotMemoryBytes = (s: KernelSnapshot): number => (s.machine?.buffer ?? s.memory).byteLength;
 
 /** Snapshot memories this large or larger are shared (newSnapshotMemory). */
 export const SHARED_SNAPSHOT_BYTES = 2 ** 31;

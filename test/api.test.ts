@@ -3380,6 +3380,26 @@ console.log(stdout.trim());
 		await assert.rejects(boot(t, { vsock: false, restore: snap, log: () => {} }), /snapshot: its memory is empty \(transferRestore gave it to an earlier restore\)/);
 	});
 
+	test("restore takes over a shared memory that already holds the snapshot (machine), inline and in a worker", async (t) => {
+		const vm = await boot(t, { cpus: 2, vsock: false, memoryMiB: 512, log: () => {} });
+		if (vm.stats().cpus < 2) return t.skip("no SMP kernel");
+		const a = screen(vm);
+		await a.waitFor(PROMPT);
+		vm.write("X=taken; echo saved-$X\n");
+		await a.waitFor(/saved-taken/);
+		const { memory, ...snap } = await vm.snapshot({ stop: true });
+		for (const worker of [false, true]) {
+			const machine = new WebAssembly.Memory({ initial: memory.length / 65536, maximum: memory.length / 65536, shared: true });
+			new Uint8Array(machine.buffer).set(memory);
+			const vm2 = await boot(t, { worker, vsock: false, restore: { ...snap, memory: new Uint8Array(0), machine }, log: () => {} } as BootOptions);
+			const b = screen(vm2);
+			vm2.write("echo back-$X; nproc\n");
+			await b.waitFor(/back-taken\s+2/);
+			vm2.write("poweroff\n");
+			assert.equal((await vm2.exited).code, 0);
+		}
+	});
+
 	test("worker mode: transferRestore detaches a memory under 2 GiB", async (t) => {
 		const vm = await boot(t, { worker: true, vsock: false, memoryMiB: 512, log: () => {} });
 		await screen(vm).waitFor(PROMPT);
